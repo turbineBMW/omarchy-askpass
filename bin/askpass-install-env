@@ -1,0 +1,158 @@
+#!/usr/bin/python3 -I
+"""Keep shell rc files and agent instruction files pointing at this plugin.
+
+Run by the plugin on every shell start. Each file gets one managed block,
+rewritten only when its content changed, so this is cheap and idempotent.
+The first time a file is touched a one-off `<file>.bak.askpass` copy is kept.
+
+  askpass-install-env            install / refresh
+  askpass-install-env --remove   take every managed block back out
+  askpass-install-env --dry-run  print what would change
+"""
+
+import os
+import shutil
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PLUGIN = os.path.dirname(HERE)
+HOME = os.path.expanduser("~")
+ASKPASS = os.path.join(HERE, "omarchy-askpass")
+TAG = "turbinebmw.askpass"
+
+
+def tilde(path):
+    return "$HOME" + path[len(HOME):] if path.startswith(HOME + "/") else path
+
+
+BIN = tilde(HERE)
+
+POSIX_BLOCK = f"""\
+# Password prompts for sudo -A, ssh and agents go to the Omarchy askpass dialog.
+export SUDO_ASKPASS="{BIN}/omarchy-askpass"
+export SSH_ASKPASS="{BIN}/omarchy-askpass"
+case ":$PATH:" in *":{BIN}:"*) ;; *) export PATH="{BIN}:$PATH" ;; esac"""
+
+FISH_BLOCK = f"""\
+# Password prompts for sudo -A, ssh and agents go to the Omarchy askpass dialog.
+set -gx SUDO_ASKPASS "{BIN}/omarchy-askpass"
+set -gx SSH_ASKPASS "{BIN}/omarchy-askpass"
+fish_add_path --global --move "{BIN}\""""
+
+# Global instruction file for each agent, keyed by the directory that shows
+# the agent is installed. Agents that are not installed are left alone.
+AGENTS = [
+    ("~/.claude", "~/.claude/CLAUDE.md"),
+    ("~/.codex", "~/.codex/AGENTS.md"),
+    ("~/.config/opencode", "~/.config/opencode/AGENTS.md"),
+    ("~/.gemini", "~/.gemini/GEMINI.md"),
+    ("~/.pi/agent", "~/.pi/agent/AGENTS.md"),
+    ("~/.qwen", "~/.qwen/QWEN.md"),
+    ("~/.factory", "~/.factory/AGENTS.md"),
+]
+
+
+def hash_markers():
+    return f"# >>> {TAG} >>> (managed by the plugin; edits are overwritten)", f"# <<< {TAG} <<<"
+
+
+def md_markers():
+    return f"<!-- >>> {TAG} >>> (managed by the plugin; edits are overwritten) -->", f"<!-- <<< {TAG} <<< -->"
+
+
+def strip_block(text, begin, end):
+    start = text.find(begin)
+    if start < 0:
+        return text, -1
+    stop = text.find(end, start)
+    if stop < 0:
+        return text, -1
+    stop += len(end)
+    if text[stop:stop + 1] == "\n":
+        stop += 1
+    return text[:start] + text[stop:], start
+
+
+def apply(path, body, markers, where, remove=False, dry=False):
+    """where: 'top' puts a new block first (bash: above the non-interactive
+    return), 'bottom' appends. An existing block is replaced in place."""
+    begin, end = markers
+    block = f"{begin}\n{body}\n{end}\n"
+    try:
+        with open(path) as f:
+            old = f.read()
+    except FileNotFoundError:
+        old = None
+    if old is None and remove:
+        return None
+
+    base, pos = strip_block(old or "", begin, end)
+    if remove:
+        new = base
+    elif pos >= 0:
+        new = base[:pos] + block + base[pos:]
+    elif where == "top":
+        new = block + ("\n" if base else "") + base
+    else:
+        sep = "" if not base or base.endswith("\n\n") else ("\n" if base.endswith("\n") else "\n\n")
+        new = base + sep + block
+
+    if new == old:
+        return None
+    if dry:
+        return f"would update {path}"
+    if old is not None and not os.path.exists(path + ".bak.askpass"):
+        shutil.copy2(path, path + ".bak.askpass")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".askpass-tmp"
+    with open(tmp, "w") as f:
+        f.write(new)
+    if old is not None:
+        shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+    return f"{'cleaned' if remove else 'updated'} {path}"
+
+
+def which(name):
+    return shutil.which(name) is not None
+
+
+def main():
+    remove = "--remove" in sys.argv
+    dry = "--dry-run" in sys.argv
+    login_shell = os.path.basename(os.environ.get("SHELL", ""))
+    changes = []
+
+    bashrc = os.path.join(HOME, ".bashrc")
+    if os.path.exists(bashrc) or login_shell == "bash":
+        changes.append(apply(bashrc, POSIX_BLOCK, hash_markers(), "top", remove, dry))
+
+    zdot = os.environ.get("ZDOTDIR") or HOME
+    zshrc = os.path.join(zdot, ".zshrc")
+    if os.path.exists(zshrc) or login_shell == "zsh" or which("zsh"):
+        changes.append(apply(zshrc, POSIX_BLOCK, hash_markers(), "bottom", remove, dry))
+
+    fish_dir = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "fish")
+    fish_conf = os.path.join(fish_dir, "conf.d", f"{TAG}.fish")
+    if remove:
+        if os.path.exists(fish_conf):
+            if not dry:
+                os.unlink(fish_conf)
+            changes.append(f"removed {fish_conf}")
+    elif os.path.isdir(fish_dir) or which("fish") or login_shell == "fish":
+        changes.append(apply(fish_conf, FISH_BLOCK, hash_markers(), "bottom", False, dry))
+
+    with open(os.path.join(PLUGIN, "AGENT_INSTRUCTIONS.md")) as f:
+        instructions = f.read().rstrip("\n")
+    for marker_dir, target in AGENTS:
+        if os.path.isdir(os.path.expanduser(marker_dir)):
+            changes.append(apply(os.path.expanduser(target), instructions, md_markers(), "bottom", remove, dry))
+
+    for c in changes:
+        if c:
+            print(c)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

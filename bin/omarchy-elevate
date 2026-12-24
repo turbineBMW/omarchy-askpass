@@ -1,0 +1,51 @@
+#!/bin/bash
+# Run a command with privileges through the Omarchy askpass dialog, showing
+# the user why it is needed.
+#
+#   omarchy-elevate --reason "Install the build deps for X" -- pacman -S --needed foo
+#   omarchy-elevate --pkexec --reason "..." -- systemctl restart bar
+#
+# sudo is the default (sudo -A, so the dialog asks for the password). With
+# --pkexec the reason is left keyed to this PID, which pkexec inherits through
+# exec, so the polkit dialog can show it too.
+
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+export SUDO_ASKPASS=${SUDO_ASKPASS:-$here/omarchy-askpass}
+
+mode=sudo
+reason=${ASKPASS_REASON:-}
+agent=${ASKPASS_AGENT:-}
+
+usage() {
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while (( $# )); do
+  case $1 in
+    -r|--reason) reason=${2:?--reason needs text}; shift 2 ;;
+    --reason=*) reason=${1#*=}; shift ;;
+    -a|--agent) agent=${2:?--agent needs a name}; shift 2 ;;
+    --agent=*) agent=${1#*=}; shift ;;
+    --pkexec) mode=pkexec; shift ;;
+    --sudo) mode=sudo; shift ;;
+    -h|--help) usage 0 ;;
+    --) shift; break ;;
+    -*) echo "omarchy-elevate: unknown option $1" >&2; usage 2 ;;
+    *) break ;;
+  esac
+done
+
+(( $# )) || usage 2
+
+if [[ $mode == pkexec ]]; then
+  dir="${XDG_RUNTIME_DIR:-/run/user/$UID}/turbinebmw-askpass/reasons"
+  mkdir -p -m 700 "$dir"
+  jq -n --arg reason "$reason" --arg agent "$agent" '{reason: $reason, agent: $agent}' > "$dir/$$"
+  exec pkexec "$@"
+fi
+
+export ASKPASS_REASON=$reason ASKPASS_AGENT=$agent
+exec sudo -A "$@"

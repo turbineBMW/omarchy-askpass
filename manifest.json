@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "turbinebmw.askpass",
+  "name": "Askpass",
+  "version": "1.0.0",
+  "author": "turbinebmw",
+  "description": "Fullscreen polkit, sudo -A and ssh askpass dialog that shows the command and the requester's reason.",
+  "omarchy": {
+    "capabilities": [
+      "authentication"
+    ],
+    "clonedFrom": "omarchy.polkit"
+  },
+  "kinds": [
+    "service"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}

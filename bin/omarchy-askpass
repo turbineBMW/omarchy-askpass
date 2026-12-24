@@ -1,0 +1,349 @@
+#!/usr/bin/python3 -I
+"""SUDO_ASKPASS / SSH_ASKPASS helper for the turbinebmw.askpass shell plugin.
+
+  omarchy-askpass "<prompt>"         ask through the shell dialog, print the answer
+  omarchy-askpass --pkexec-context   print JSON describing the newest pkexec request
+
+The dialog is told who is asking (sudo, ssh, which agent), the command being
+run, and the reason the caller gave in ASKPASS_REASON. The answer comes back
+over a private FIFO in $XDG_RUNTIME_DIR, never through argv or a file.
+
+Exit status: 0 with the answer on stdout, 1 when cancelled, denied, timed out,
+or when the shell is not running.
+"""
+
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+TARGET = "askpass"
+TIMEOUT = int(os.environ.get("ASKPASS_TIMEOUT", "600"))
+RUNTIME = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "turbinebmw-askpass")
+
+# Process names that identify a coding agent somewhere above the request.
+AGENTS = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("gemini", "Gemini CLI"),
+    ("pi", "Pi"),
+    ("cursor-agent", "Cursor Agent"),
+    ("amp", "Amp"),
+    ("crush", "Crush"),
+    ("goose", "Goose"),
+    ("aider", "Aider"),
+    ("qwen", "Qwen Code"),
+    ("droid", "Factory Droid"),
+]
+
+
+def read_proc(pid, name):
+    try:
+        with open(f"/proc/{pid}/{name}", "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def argv_of(pid):
+    raw = read_proc(pid, "cmdline")
+    return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+
+
+def env_of(pid):
+    out = {}
+    for item in read_proc(pid, "environ").split(b"\0"):
+        k, sep, v = item.partition(b"=")
+        if sep:
+            out[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return out
+
+
+def parent_of(pid):
+    for line in read_proc(pid, "status").decode("utf-8", "replace").splitlines():
+        if line.startswith("PPid:"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return 0
+    return 0
+
+
+def comm_of(pid):
+    return read_proc(pid, "comm").decode("utf-8", "replace").strip()
+
+
+def ancestors(pid):
+    seen = 0
+    while pid > 1 and seen < 64:
+        yield pid
+        pid = parent_of(pid)
+        seen += 1
+
+
+def quote(args):
+    import shlex
+    return " ".join(shlex.quote(a) for a in args)
+
+
+# Options of sudo / pkexec that take a value, so the wrapped command can be
+# found after them.
+WRAPPER_VALUE_OPTS = {
+    "sudo": {"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
+             "-h", "--host", "-p", "--prompt", "-r", "--role", "-t", "--type",
+             "-T", "--command-timeout", "-U", "--other-user", "-R", "--chroot"},
+    "pkexec": {"--user", "-u"},
+}
+
+
+def unwrap(args):
+    """`sudo -A -u bob make install` -> (["make", "install"], "bob")."""
+    if not args:
+        return [], ""
+    name = os.path.basename(args[0])
+    if name not in WRAPPER_VALUE_OPTS:
+        return args, ""
+    takes_value = WRAPPER_VALUE_OPTS[name]
+    user = "root"
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if not a.startswith("-") or a == "-":
+            break
+        key, eq, val = a.partition("=")
+        if key in takes_value:
+            if not eq:
+                i += 1
+                val = args[i] if i < len(args) else ""
+            if key in ("-u", "--user"):
+                user = val
+        elif name == "sudo" and len(a) > 2 and not a.startswith("--") and a[-1] == "u" and i + 1 < len(args):
+            # bundled short flags ending in -u, e.g. -Au bob
+            i += 1
+            user = args[i]
+        i += 1
+    return args[i:], user
+
+
+def detect_agent(pid):
+    for p in ancestors(pid):
+        names = {comm_of(p).lower()}
+        for a in argv_of(p)[:3]:
+            base = os.path.basename(a).lower()
+            names.add(base)
+            # node/bun launchers: `node /path/to/claude/cli.js`
+            for part in a.lower().split("/"):
+                if part in ("claude", "claude-code", "@anthropic-ai"):
+                    names.add("claude")
+                if part in ("@openai", "codex"):
+                    names.add("codex")
+                if part in ("@google", "gemini-cli"):
+                    names.add("gemini")
+                if part in ("@mariozechner", "pi-coding-agent"):
+                    names.add("pi")
+        for key, label in AGENTS:
+            if key in names:
+                return label
+    return ""
+
+
+def reason_file(pid):
+    return os.path.join(RUNTIME, "reasons", str(pid))
+
+
+def find_reason(pid, own_env=None):
+    """ASKPASS_REASON from our own env, an `omarchy-elevate` reason file keyed
+    by the requesting pid, or the environment of any ancestor we can read."""
+    if own_env and own_env.get("ASKPASS_REASON"):
+        return own_env["ASKPASS_REASON"], own_env.get("ASKPASS_AGENT", "")
+    for p in ancestors(pid):
+        try:
+            with open(reason_file(p)) as f:
+                data = json.load(f)
+            return str(data.get("reason", "")), str(data.get("agent", ""))
+        except (OSError, ValueError):
+            pass
+        env = env_of(p)
+        if env.get("ASKPASS_REASON"):
+            return env["ASKPASS_REASON"], env.get("ASKPASS_AGENT", "")
+    return "", ""
+
+
+def sweep_reasons():
+    d = os.path.join(RUNTIME, "reasons")
+    try:
+        for name in os.listdir(d):
+            if name.isdigit() and not os.path.exists(f"/proc/{name}"):
+                try:
+                    os.unlink(os.path.join(d, name))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def pkexec_context():
+    """Called by the plugin when polkit asks for org.freedesktop.policykit.exec.
+    pkexec is setuid, so its environ is unreadable; its cmdline is not."""
+    sweep_reasons()
+    try:
+        out = subprocess.run(["pgrep", "-n", "-x", "-U", str(os.getuid()), "pkexec"],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+        pid = int(out.splitlines()[-1]) if out else 0
+    except (subprocess.SubprocessError, ValueError, OSError):
+        pid = 0
+    if not pid:
+        print(json.dumps({}))
+        return 0
+    command, user = unwrap(argv_of(pid))
+    reason, agent = find_reason(pid)
+    print(json.dumps({
+        "pid": pid,
+        "command": quote(command),
+        "user": user,
+        "reason": reason,
+        "agent": agent or detect_agent(pid),
+    }))
+    return 0
+
+
+def shell_call(*args, timeout=4):
+    try:
+        r = subprocess.run(["omarchy-shell", TARGET, *args], capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0, r.stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return False, ""
+
+
+def classify(prompt):
+    ssh_prompt = os.environ.get("SSH_ASKPASS_PROMPT", "")
+    if ssh_prompt == "confirm":
+        return "confirm"
+    if ssh_prompt == "none":
+        return "info"
+    low = prompt.lower()
+    if "(yes/no" in low or "yes/no/[fingerprint]" in low:
+        return "yesno"
+    return "password"
+
+
+def source_of(requester_comm):
+    c = requester_comm.lower()
+    if c == "sudo":
+        return "sudo"
+    if c.startswith("ssh") or os.environ.get("SSH_ASKPASS_PROMPT") is not None:
+        return "ssh"
+    if c == "git":
+        return "git"
+    return c or "askpass"
+
+
+def ask(prompt):
+    ppid = os.getppid()
+    requester = comm_of(ppid)
+    source = source_of(requester)
+    kind = classify(prompt)
+    args = argv_of(ppid)
+    command, user = unwrap(args)
+    command = quote(command) if command else requester
+    reason, agent = find_reason(ppid, os.environ)
+    agent = agent or detect_agent(ppid)
+
+    os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
+    os.chmod(RUNTIME, 0o700)
+    req_id = uuid.uuid4().hex[:12]
+    fifo = os.path.join(RUNTIME, f"{req_id}.fifo")
+    os.mkfifo(fifo, 0o600)
+
+    # O_RDWR on our own FIFO never blocks and never sees EOF, so the plugin's
+    # non-blocking writer always finds a reader and we poll with a deadline.
+    fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    done = {"flag": False}
+
+    def cleanup(*_):
+        if done["flag"]:
+            return
+        done["flag"] = True
+        try:
+            os.unlink(fifo)
+        except OSError:
+            pass
+        shell_call("dismiss", req_id, timeout=2)
+
+    def on_signal(signum, _frame):
+        cleanup()
+        sys.exit(1)
+
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, on_signal)
+
+    ok, out = shell_call("request", json.dumps({
+        "id": req_id,
+        "source": source,
+        "kind": kind,
+        "prompt": prompt,
+        "command": command,
+        "user": user,
+        "reason": reason,
+        "agent": agent,
+        "pid": os.getpid(),
+        "requester": ppid,
+    }))
+    if not ok or out != "ok":
+        done["flag"] = True
+        os.unlink(fifo)
+        sys.stderr.write("omarchy-askpass: the Omarchy shell askpass service is unavailable\n")
+        return 1
+
+    buf = b""
+    deadline = time.monotonic() + TIMEOUT
+    while buf.count(b"\n") < 2:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            cleanup()
+            sys.stderr.write("omarchy-askpass: timed out\n")
+            return 1
+        r, _, _ = select.select([fd], [], [], min(left, 1.0))
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            buf += chunk
+            if buf.startswith(b"cancel\n") or buf.startswith(b"deny\n"):
+                break
+
+    done["flag"] = True
+    os.close(fd)
+    try:
+        os.unlink(fifo)
+    except OSError:
+        pass
+
+    status, _, rest = buf.partition(b"\n")
+    if status == b"ok":
+        value = rest.split(b"\n", 1)[0]
+        if kind != "confirm" and kind != "info":
+            sys.stdout.buffer.write(value + b"\n")
+            sys.stdout.flush()
+        return 0
+    return 1
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--pkexec-context":
+        return pkexec_context()
+    prompt = sys.argv[1] if len(sys.argv) > 1 else "Password:"
+    return ask(prompt)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
