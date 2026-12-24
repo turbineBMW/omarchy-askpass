@@ -4,6 +4,22 @@ A fullscreen password dialog with a light blur behind it, used for polkit (`pkex
 `SSH_ASKPASS`. It shows who is asking, the exact command, and the reason the caller gave. It replaces
 `omarchy.polkit`, so add `omarchy.polkit` to `disabledPlugins` in `shell.json`.
 
+## Install
+
+```bash
+omarchy plugin add https://github.com/turbineBMW/omarchy-askpass.git --enable
+```
+
+Then add `omarchy.polkit` to `disabledPlugins` in `~/.config/omarchy/shell.json` and run
+`omarchy restart shell`. Update later with `omarchy plugin update turbinebmw.askpass`.
+
+Once enabled, the plugin edits your shell startup files and the global instruction files of the
+coding agents you have installed. See [What happens on startup](#what-happens-on-startup) for the
+list and how to undo it.
+
+[Vord](https://github.com/turbineBMW/Vord), a Bitwarden client, uses this dialog to unlock and to
+ask before it hands over an SSH key or a login. Neither needs the other.
+
 ## Giving a reason
 
 ```bash
@@ -65,3 +81,7 @@ omarchy-shell askpass status
 
 Code changes need `omarchy restart shell`. The plugin is `keepLoaded`, so a hot reload keeps the
 running instance and the polkit agent is never dropped mid-request.
+
+## License
+
+MIT. Based on Omarchy's built-in `omarchy.polkit` plugin.

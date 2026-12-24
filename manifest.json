@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "turbinebmw.askpass",
   "name": "Askpass",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "turbinebmw",
   "description": "Fullscreen polkit, sudo -A and ssh askpass dialog that shows the command and the requester's reason.",
   "omarchy": {
