@@ -8,6 +8,10 @@ The dialog is told who is asking (sudo, ssh, which agent), the command being
 run, and the reason the caller gave in ASKPASS_REASON. The answer comes back
 over a private FIFO in $XDG_RUNTIME_DIR, never through argv or a file.
 
+ASKPASS_ACTION labels the dialog's button. ASKPASS_KEEP ("300,900,3600,lock")
+offers to let the approval last, under the text in ASKPASS_KEEP_LABEL; what the
+user picked is printed as one more line, "keep=300", or not at all for once.
+
 Exit status: 0 with the answer on stdout, 1 when cancelled, denied, timed out,
 or when the shell is not running.
 """
@@ -237,6 +241,8 @@ def classify(prompt):
 
 def source_of(requester_comm):
     c = requester_comm.lower()
+    if c == "vord":
+        return "vord"
     if c == "sudo":
         return "sudo"
     if c.startswith("ssh") or os.environ.get("SSH_ASKPASS_PROMPT") is not None:
@@ -244,6 +250,13 @@ def source_of(requester_comm):
     if c == "git":
         return "git"
     return c or "askpass"
+
+
+def keep_offers():
+    """What ASKPASS_KEEP offers: seconds, or "lock". Only from our own caller,
+    never from an ancestor's environment."""
+    offers = [o.strip() for o in os.environ.get("ASKPASS_KEEP", "").split(",")]
+    return [o for o in offers if o == "lock" or (o.isascii() and o.isdigit() and int(o) > 0)][:9]
 
 
 def ask(prompt):
@@ -256,6 +269,8 @@ def ask(prompt):
     command = quote(command) if command else requester
     reason, agent = find_reason(ppid, os.environ)
     agent = agent or detect_agent(ppid)
+
+    keep = keep_offers()
 
     os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
     os.chmod(RUNTIME, 0o700)
@@ -296,6 +311,9 @@ def ask(prompt):
         "agent": agent,
         "pid": os.getpid(),
         "requester": ppid,
+        "action": os.environ.get("ASKPASS_ACTION", ""),
+        "keep": keep,
+        "keepLabel": os.environ.get("ASKPASS_KEEP_LABEL", ""),
     }))
     if not ok or out != "ok":
         done["flag"] = True
@@ -330,10 +348,13 @@ def ask(prompt):
 
     status, _, rest = buf.partition(b"\n")
     if status == b"ok":
-        value = rest.split(b"\n", 1)[0]
+        value, _, rest = rest.partition(b"\n")
         if kind != "confirm" and kind != "info":
             sys.stdout.buffer.write(value + b"\n")
-            sys.stdout.flush()
+        picked = rest.split(b"\n", 1)[0].decode("ascii", "replace")
+        if picked in keep:
+            sys.stdout.buffer.write(f"keep={picked}\n".encode())
+        sys.stdout.flush()
         return 0
     return 1
 

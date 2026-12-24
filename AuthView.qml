@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "AskpassModel.js" as Model
 
@@ -24,10 +25,15 @@ PanelWindow {
   readonly property bool checking: isPolkit && service.polkitSubmitted && waiting
   readonly property bool failed: !!service && service.failures > 0
 
-  readonly property color fg: Color.polkit.text
-  readonly property color bg: Color.polkit.background
-  readonly property color accent: Color.polkit.accent
-  readonly property color errorColor: Color.polkit.textError
+  // How long the approval lasts: 0 for this once, or one of the offers.
+  readonly property var offers: req ? req.keep : []
+  property int choice: 0
+  property string shownId: ""
+
+  readonly property color fg: Commons.Color.polkit.text
+  readonly property color bg: Commons.Color.polkit.background
+  readonly property color accent: Commons.Color.polkit.accent
+  readonly property color errorColor: Commons.Color.polkit.textError
   readonly property color muted: Util.alpha(fg, 0.55)
   readonly property int pad: Style.spacing.panelPadding
   readonly property int gap: Style.spacing.panelGap
@@ -60,7 +66,13 @@ PanelWindow {
   }
 
   onReqChanged: {
+    // Another request joining the queue also lands here: leave what's typed
+    // and picked for this one alone. Polkit's share one id, so never for them.
+    var id = req ? req.id : ""
+    if (id && id === shownId && !isPolkit) return
+    shownId = id
     field.text = ""
+    choice = 0
     if (wanted) Qt.callLater(refocus)
   }
 
@@ -85,10 +97,20 @@ PanelWindow {
 
   function primaryAction() {
     if (!req || !service) return
-    if (req.kind === "password") { if (!waiting) service.submit(field.text); field.text = ""; return }
-    if (req.kind === "yesno") { service.submit("yes"); return }
-    if (req.kind === "confirm") { service.submit(""); return }
+    var keep = choice > 0 && choice <= offers.length ? offers[choice - 1] : ""
+    if (req.kind === "password") { if (!waiting) service.submit(field.text, keep); field.text = ""; return }
+    if (req.kind === "yesno") { service.submit("yes", ""); return }
+    if (req.kind === "confirm") { service.submit("", keep); return }
     service.cancel()
+  }
+
+  function handleKey(event) {
+    var action = Model.keyAction(event.key, event.modifiers, offers.length)
+    if (action === null) return
+    event.accepted = true
+    if (action === "cancel") service.cancel()
+    else if (action === "approve") primaryAction()
+    else choice = action
   }
 
   Timer {
@@ -145,10 +167,7 @@ PanelWindow {
   Item {
     id: keys
     focus: true
-    Keys.onPressed: function(event) {
-      if (event.key === Qt.Key_Escape) { win.service.cancel(); event.accepted = true }
-      else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { win.primaryAction(); event.accepted = true }
-    }
+    Keys.onPressed: function(event) { win.handleKey(event) }
   }
 
   // ---- card ------------------------------------------------------------------
@@ -165,7 +184,7 @@ PanelWindow {
     radius: Style.cornerRadius
     color: win.bg
     padding: win.pad
-    borderSpec: Border.surfaceSpec("polkit", win.failed ? "border-error" : "border", win.failed ? Color.polkit.borderError : Color.polkit.border, Math.max(1, Style.space(2)), "border-alpha")
+    borderSpec: Border.surfaceSpec("polkit", win.failed ? "border-error" : "border", win.failed ? Commons.Color.polkit.borderError : Commons.Color.polkit.border, Math.max(1, Style.space(2)), "border-alpha")
 
     MouseArea { anchors.fill: parent; onClicked: win.refocus() }
 
@@ -183,7 +202,7 @@ PanelWindow {
 
         Text {
           id: glyph
-          text: win.req && win.req.source === "ssh" ? "󰌆" : ""
+          text: win.req && (win.req.source === "ssh" || win.req.source === "vord") ? "󰌆" : ""
           color: win.failed ? win.errorColor : win.accent
           font.family: Style.font.family
           font.pixelSize: Style.font.displayLarge
@@ -338,11 +357,63 @@ PanelWindow {
         font.pixelSize: Style.font.subtitle
         verticalPadding: Style.space(9)
         foreground: win.failed ? win.errorColor : win.fg
-        accent: win.failed ? Color.polkit.borderError : win.accent
+        accent: win.failed ? Commons.Color.polkit.borderError : win.accent
         placeholderText: win.checking ? "Checking…" : (win.waiting ? "Waiting for authentication…" : (win.failed ? "Wrong password, try again" : "Password"))
         placeholderTextColor: win.failed ? win.errorColor : win.muted
-        onAccepted: win.primaryAction()
-        Keys.onEscapePressed: win.service.cancel()
+        Keys.onPressed: function(event) { win.handleKey(event) }
+      }
+
+      // how long the approval lasts
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+        visible: win.offers.length > 0
+
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          text: win.req ? win.req.keepLabel : ""
+          color: win.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.Wrap
+        }
+
+        Row {
+          id: keepRow
+          width: parent.width
+          spacing: Style.space(6)
+
+          Repeater {
+            model: ["Just once"].concat(win.offers.map(Model.keepText))
+
+            Column {
+              id: option
+              required property int index
+              required property string modelData
+              width: (keepRow.width - keepRow.spacing * win.offers.length) / (win.offers.length + 1)
+              spacing: Style.space(3)
+
+              Button {
+                width: parent.width
+                bordered: true
+                selected: win.choice === option.index
+                foreground: win.choice === option.index ? win.accent : win.fg
+                text: option.modelData
+                onClicked: { win.choice = option.index; win.refocus() }
+              }
+
+              Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: "ctrl+" + option.index
+                color: Util.alpha(win.fg, 0.35)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
+          }
+        }
       }
 
       // actions
@@ -352,8 +423,11 @@ PanelWindow {
 
         Text {
           anchors.left: parent.left
+          anchors.right: buttons.left
+          anchors.rightMargin: Style.space(12)
           anchors.verticalCenter: parent.verticalCenter
-          text: (win.req && win.req.kind === "info" ? "enter dismiss" : "esc cancel · enter confirm")
+          elide: Text.ElideRight
+          text: (win.req && win.req.kind === "info" ? "enter dismiss" : "ctrl+esc cancel · ctrl+enter confirm")
             + (win.req ? "   ·   " + Model.sourceLabel(win.req.source) + (win.req.pid ? " pid " + win.req.pid : "") : "")
           color: Util.alpha(win.fg, 0.35)
           font.family: Style.font.family
@@ -380,6 +454,7 @@ PanelWindow {
             enabled: !(win.isPassword && win.waiting)
             text: {
               if (!win.req) return ""
+              if (win.req.action) return win.req.action
               if (win.req.kind === "yesno") return "Trust host"
               if (win.req.kind === "confirm") return "Allow"
               if (win.req.kind === "info") return "Dismiss"

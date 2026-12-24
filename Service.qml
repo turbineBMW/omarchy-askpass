@@ -78,7 +78,8 @@ Item {
     if (q.length !== queue.length) queue = q
   }
 
-  function reply(req, status, value) {
+  // `keep` is how long the approval lasts, one of req.keep, or "" for once.
+  function reply(req, status, value, keep) {
     if (!req || req.preview) { drop(req ? req.id : ""); return }
     if (status === "ok") {
       var a = Object.assign({}, answered)
@@ -89,7 +90,7 @@ Item {
     // password; oflag=nonblock fails at once instead of hanging if nobody reads.
     writer.createObject(root, {
       command: ["dd", "of=" + runtimeDir + "/" + req.id + ".fifo", "conv=nocreat,notrunc", "oflag=nonblock", "status=none"],
-      payload: status + "\n" + (value || "") + "\n"
+      payload: status + "\n" + (value || "") + "\n" + (keep || "") + "\n"
     })
     drop(req.id)
   }
@@ -173,7 +174,7 @@ Item {
 
   // ---- actions from the view ------------------------------------------------
 
-  function submit(value) {
+  function submit(value, keep) {
     var req = current
     if (!req) return
     if (req.source === "polkit") {
@@ -182,7 +183,7 @@ Item {
       flow.submit(value)
       return
     }
-    reply(req, "ok", value)
+    reply(req, "ok", value, keep)
   }
 
   function cancel() {
@@ -237,7 +238,8 @@ Item {
     function status(): string {
       return JSON.stringify({ polkit: root.polkitActive, pending: root.queue.length, registered: polkitAgent.isRegistered })
     }
-    // `omarchy-shell askpass preview [kind]` shows the dialog with sample data.
+    // `omarchy-shell askpass preview [kind]` shows the dialog with sample data;
+    // the kind "vord" has the choice of how long.
     function preview(kind: string): string {
       return root.enqueue(JSON.stringify(Model.previewRequest(kind)))
     }

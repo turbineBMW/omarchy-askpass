@@ -16,6 +16,22 @@ omarchy-elevate --pkexec --reason "..." -- some-command  # the only way to attac
 The dialog detects the agent (Claude Code, Codex, OpenCode, Gemini CLI, Pi, and others) from the
 process tree. Set `ASKPASS_AGENT` to override the detected name.
 
+## Keys
+
+Enter or Ctrl+Enter approves; Escape or Ctrl+Escape cancels. When the dialog offers to let an
+approval last, Ctrl+1 to Ctrl+4 pick how long (5 minutes, 15 minutes, 1 hour, until locked, for
+Vord) and Ctrl+0 goes back to just once. Picking doesn't approve; Enter does.
+
+## For programs that ask
+
+`omarchy-askpass` reads these from its caller's environment, besides `ASKPASS_REASON`:
+
+- `ASKPASS_ACTION`: the button's label.
+- `ASKPASS_KEEP`: how long an approval can last, as seconds and `lock`, e.g. `300,900,3600,lock`.
+  The choice is printed on a line of its own after the answer (`keep=300`), or not at all for just
+  once. Remembering it is up to the program that asked.
+- `ASKPASS_KEEP_LABEL`: the sentence above those choices.
+
 ## What happens on startup
 
 `bin/askpass-install-env` keeps one managed block (`# >>> turbinebmw.askpass >>>`) in each of these
@@ -42,7 +58,7 @@ a file. If the shell is not running, the helper exits 1 immediately. It also exi
 ## IPC
 
 ```bash
-omarchy-shell askpass preview [password|yesno|confirm|info]   # sample dialog, answer is discarded
+omarchy-shell askpass preview [password|yesno|confirm|info|vord]   # sample dialog, answer is discarded
 omarchy-shell askpass cancel                                  # same as Escape
 omarchy-shell askpass status
 ```

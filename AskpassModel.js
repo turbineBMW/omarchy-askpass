@@ -7,6 +7,7 @@ function str(v) {
 }
 
 function titleFor(source, kind, prompt) {
+  if (source === "vord") return cleanPrompt(prompt) || "Vord"
   if (source === "polkit") return "Administrator authentication"
   if (source === "sudo") return "sudo password"
   if (kind === "yesno") return "Unknown SSH host"
@@ -28,6 +29,32 @@ function cleanPrompt(prompt) {
   return str(prompt).replace(/\s+$/, "").replace(/^Sorry, try again\.\s*/i, "")
 }
 
+// How long an approval can last: seconds, or "lock".
+function keepOffers(keep) {
+  return (Array.isArray(keep) ? keep : []).map(str).filter(function(k) {
+    return k === "lock" || /^[1-9][0-9]*$/.test(k)
+  }).slice(0, 9)
+}
+
+function keepText(keep) {
+  if (keep === "lock") return "Until locked"
+  var s = parseInt(keep, 10)
+  if (s % 3600 === 0) return s === 3600 ? "1 hour" : (s / 3600) + " hours"
+  return s % 60 === 0 ? (s / 60) + " min" : s + " s"
+}
+
+// What a key press asks for: "approve", "cancel", a choice of how long
+// (0 once, 1.. the offers), or null. Enter and Escape work with and without
+// Ctrl. `offers` is how many there are.
+function keyAction(key, modifiers, offers) {
+  var others = Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier
+  if (key === Qt.Key_Escape) return "cancel"
+  if (key === Qt.Key_Return || key === Qt.Key_Enter) return "approve"
+  if (!(modifiers & Qt.ControlModifier) || (modifiers & others) || !offers) return null
+  var n = key - Qt.Key_0
+  return n >= 0 && n <= offers ? n : null
+}
+
 function askpassRequest(raw) {
   var r
   try { r = JSON.parse(raw) } catch (e) { return null }
@@ -39,7 +66,10 @@ function askpassRequest(raw) {
     source: source,
     kind: kind,
     title: titleFor(source, kind, str(r.prompt)),
-    prompt: cleanPrompt(r.prompt),
+    prompt: source === "vord" ? "" : cleanPrompt(r.prompt),
+    action: str(r.action),
+    keep: keepOffers(r.keep),
+    keepLabel: str(r.keepLabel),
     command: str(r.command),
     commandLabel: "Command",
     user: str(r.user),
@@ -66,6 +96,9 @@ function polkitRequest(message, actionId, iconName, context, userName) {
     kind: "password",
     title: isExec ? "Administrator authentication" : "Authentication required",
     prompt: isExec ? "" : str(message),
+    action: "",
+    keep: [],
+    keepLabel: "",
     command: command || str(actionId),
     commandLabel: command ? "Command" : "Action",
     user: isExec ? (str(ctx.user) || "root") : "",
@@ -78,6 +111,19 @@ function polkitRequest(message, actionId, iconName, context, userName) {
 }
 
 function previewRequest(kind) {
+  if (kind === "vord") {
+    return Object.assign(previewRequest("password"), {
+      source: "vord",
+      prompt: "Vord PIN",
+      command: "vord --hidden",
+      user: "",
+      reason: "ssh, from git wants to sign with the SSH key “GitHub”. Unlock Vord (you@example.com) to let it.",
+      agent: "",
+      action: "Unlock and Allow",
+      keep: ["300", "900", "3600", "lock"],
+      keepLabel: "Let git use “GitHub” without asking"
+    })
+  }
   var k = ["password", "confirm", "yesno", "info"].indexOf(kind) >= 0 ? kind : "password"
   var hex = ""
   for (var i = 0; i < 12; i++) hex += Math.floor(Math.random() * 16).toString(16)
@@ -101,6 +147,7 @@ function previewRequest(kind) {
 function subtitle(req) {
   if (!req) return ""
   var who = req.agent ? req.agent : "A program"
+  if (req.source === "vord") return req.kind === "confirm" ? "Nothing leaves the vault until you allow it" : "Your vault asks before it hands anything over"
   if (req.kind === "yesno") return who + " is connecting to a host it has not seen before"
   if (req.kind === "confirm") return who + " wants to use a key from your SSH agent"
   if (req.kind === "info") return who + " is waiting on your security key"
@@ -122,6 +169,8 @@ if (typeof module !== "undefined") {
     polkitRequest: polkitRequest,
     previewRequest: previewRequest,
     subtitle: subtitle,
+    keepOffers: keepOffers,
+    keepText: keepText,
     sourceLabel: sourceLabel,
     cleanPrompt: cleanPrompt,
     titleFor: titleFor
