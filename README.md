@@ -84,6 +84,27 @@ a FIFO in `$XDG_RUNTIME_DIR/turbinebmw-askpass/` (mode 0700). The password never
 a file. If the shell is not running, the helper exits 1 immediately. It also exits 1 after
 `ASKPASS_TIMEOUT` seconds, which defaults to 600.
 
+## What it protects against
+
+The dialog keeps you in charge of what programs and agents do in good faith: nothing gets root without
+you seeing the command. It isn't a wall against a hostile program that already runs as you:
+
+- It can answer requests that need no password (`confirm`, `yesno`) through the FIFO or
+  `answers.sock`, as you could.
+- It can ask for a password with a request of its own, and gets what you type. The reason is always
+  the caller's own words.
+
+Run programs you don't trust as another user or in a sandbox. Some tricks are caught: a `sudo` that
+isn't the real one is called out, and for `pkexec` the command comes only from a real `pkexec` that
+runs the program polkit names. When that isn't certain, the dialog shows the program from polkit and
+says its arguments are unknown.
+
+## Tests
+
+```bash
+tests/run
+```
+
 ## IPC
 
 ```bash

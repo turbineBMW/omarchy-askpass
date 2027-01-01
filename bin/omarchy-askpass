@@ -2,7 +2,8 @@
 """SUDO_ASKPASS / SSH_ASKPASS helper for the turbinebmw.askpass shell plugin.
 
   omarchy-askpass "<prompt>"         ask through the shell dialog, print the answer
-  omarchy-askpass --pkexec-context   print JSON describing the newest pkexec request
+  omarchy-askpass --pkexec-context "<message>"
+                                     print JSON describing the pkexec that polkit's message is about
 
 The dialog is told who is asking (sudo, ssh, which agent), the command being
 run, and the reason the caller gave in ASKPASS_REASON. The answer comes back
@@ -19,6 +20,7 @@ or when the shell is not running.
 import json
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -76,6 +78,15 @@ def parent_of(pid):
             except (IndexError, ValueError):
                 return 0
     return 0
+
+
+def is_root(pid):
+    """Whether a process runs as root. The real sudo and pkexec do; a program that only
+    has their name doesn't, and can't look as if it did."""
+    for line in read_proc(pid, "status").decode("utf-8", "replace").splitlines():
+        if line.startswith("Uid:"):
+            return line.split()[2:3] == ["0"]
+    return False
 
 
 def comm_of(pid):
@@ -194,20 +205,35 @@ def sweep_reasons():
         pass
 
 
-def pkexec_context():
+def is_about(message, command):
+    """Whether polkit's message, which names the program by its path, is about `command`."""
+    if not command:
+        return False
+    path = shutil.which(command[0]) or command[0]
+    return any(f"{before}{p}{after}" in message for p in {path, os.path.realpath(path)}
+               for before, after in ("`'", "''", "‘’", "“”", '""'))
+
+
+def pkexec_context(message):
     """Called by the plugin when polkit asks for org.freedesktop.policykit.exec.
-    pkexec is setuid, so its environ is unreadable; its cmdline is not."""
+    pkexec is setuid, so its environ is unreadable; its cmdline is not.
+
+    Any program can be called pkexec or start one, so only a real one (root) that runs what
+    polkit says counts. If that leaves different commands, none is shown: a wrong command
+    is worse than polkit's own, which has no arguments."""
     sweep_reasons()
     try:
-        out = subprocess.run(["pgrep", "-n", "-x", "-U", str(os.getuid()), "pkexec"],
-                             capture_output=True, text=True, timeout=2).stdout.strip()
-        pid = int(out.splitlines()[-1]) if out else 0
+        out = subprocess.run(["pgrep", "-x", "-U", str(os.getuid()), "pkexec"],
+                             capture_output=True, text=True, timeout=2).stdout
+        pids = [int(p) for p in out.split()]
     except (subprocess.SubprocessError, ValueError, OSError):
-        pid = 0
-    if not pid:
+        pids = []
+    found = [(pid, *unwrap(argv_of(pid))) for pid in pids if is_root(pid)]
+    found = [f for f in found if is_about(message, f[1])]
+    if not found or any(f[1:] != found[0][1:] for f in found):
         print(json.dumps({}))
         return 0
-    command, user = unwrap(argv_of(pid))
+    pid, command, user = found[-1]
     reason, agent = find_reason(pid)
     print(json.dumps({
         "pid": pid,
@@ -263,6 +289,8 @@ def ask(prompt):
     ppid = os.getppid()
     requester = comm_of(ppid)
     source = source_of(requester)
+    # Something else that took sudo's name would get the password itself.
+    fake = source == "sudo" and not is_root(ppid)
     kind = classify(prompt)
     args = argv_of(ppid)
     command, user = unwrap(args)
@@ -302,7 +330,8 @@ def ask(prompt):
 
     ok, out = shell_call("request", json.dumps({
         "id": req_id,
-        "source": source,
+        "source": "askpass" if fake else source,
+        "fake": fake,
         "kind": kind,
         "prompt": prompt,
         "command": command,
@@ -361,7 +390,7 @@ def ask(prompt):
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--pkexec-context":
-        return pkexec_context()
+        return pkexec_context(sys.argv[2] if len(sys.argv) > 2 else "")
     prompt = sys.argv[1] if len(sys.argv) > 1 else "Password:"
     return ask(prompt)
 

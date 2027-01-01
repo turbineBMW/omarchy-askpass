@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Checks the parts that decide what the dialog says. Needs node. Shows no dialog."""
+import importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, time
+from contextlib import redirect_stdout
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("askpass", str(root / "bin/omarchy-askpass"))
+askpass = importlib.util.module_from_spec(importlib.util.spec_from_loader("askpass", loader))
+loader.exec_module(askpass)
+
+def context(message):
+    out = io.StringIO()
+    with redirect_stdout(out):
+        askpass.pkexec_context(message)
+    return json.loads(out.getvalue())
+
+true = shutil.which("true")
+about = f"Authentication is needed to run `{true}' as the super user"
+assert askpass.is_root(1) and not askpass.is_root(os.getpid())
+assert askpass.is_about(about, ["true", "--version"]) and askpass.is_about(about, [true])
+assert not askpass.is_about(about, ["false"]) and not askpass.is_about(about, [])
+
+with tempfile.TemporaryDirectory() as folder:
+    # A program with pkexec's name that isn't pkexec.
+    fake = shutil.copy(shutil.which("sleep"), folder + "/pkexec")
+    decoy = subprocess.Popen([fake, "20"])
+    try:
+        time.sleep(0.3)
+        assert askpass.comm_of(decoy.pid) == "pkexec"
+        sleep = shutil.which("sleep")
+        assert context(f"Authentication is needed to run `{sleep}' as the super user") == {}
+        # As if root ran it: only what polkit's message is about counts.
+        askpass.is_root = lambda pid: pid == decoy.pid
+        askpass.argv_of = lambda pid: ["pkexec", "--user", "bob", "true", "--version"]
+        assert (found := context(about))["command"] == "true --version" and found["user"] == "bob", found
+        assert context("Authentication is needed to run `/usr/bin/rm' as the super user") == {}
+        # Two that fit, with different arguments.
+        second = subprocess.Popen([fake, "20"])
+        try:
+            time.sleep(0.3)
+            askpass.is_root = lambda pid: pid in (decoy.pid, second.pid)
+            askpass.argv_of = lambda pid: ["pkexec", "true", str(pid)]
+            assert context(about) == {}
+        finally:
+            second.kill()
+            second.wait()
+    finally:
+        decoy.kill()
+        decoy.wait()
+
+subprocess.run(["node", "-e", r"""
+const assert = require("assert"), M = require(process.argv[1])
+const exec = (message, context) => M.polkitRequest(message, "org.freedesktop.policykit.exec", "", context, "me")
+const message = "Authentication is needed to run `/usr/bin/rm' as the super user"
+assert.equal(exec(message, {command: "rm -r /x"}).command, "rm -r /x")
+assert.equal(exec(message, {}).command, "/usr/bin/rm  (arguments unknown)")
+const ask = more => M.askpassRequest(JSON.stringify({id: "0123456789ab", source: "sudo", kind: "password", ...more}))
+assert.equal(ask({}).title, "sudo password")
+const fake = ask({source: "askpass", fake: true})
+assert.equal(fake.title, "Not the real sudo")
+assert.match(M.subtitle(fake), /calls itself sudo/)
+assert.match(JSON.parse(M.waitingLine([fake])).requests[0].subtitle, /calls itself sudo/)
+assert.match(M.randomId(), /^[0-9a-f]{12}$/)
+assert.notEqual(M.randomId(), M.randomId())
+""", str(root / "AskpassModel.js")], check=True)
+print("ok")

@@ -65,7 +65,7 @@ function askpassRequest(raw) {
     id: str(r.id),
     source: source,
     kind: kind,
-    title: titleFor(source, kind, str(r.prompt)),
+    title: r.fake ? "Not the real sudo" : titleFor(source, kind, str(r.prompt)),
     prompt: source === "vord" ? "" : cleanPrompt(r.prompt),
     action: str(r.action),
     keep: keepOffers(r.keep),
@@ -75,6 +75,7 @@ function askpassRequest(raw) {
     user: str(r.user),
     reason: str(r.reason),
     agent: str(r.agent),
+    fake: !!r.fake,
     pid: parseInt(r.pid, 10) || 0,
     requester: parseInt(r.requester, 10) || 0,
     preview: !!r.preview,
@@ -88,7 +89,8 @@ function polkitRequest(message, actionId, iconName, context, userName) {
   var command = isExec ? str(ctx.command) : ""
   if (isExec && !command) {
     var m = str(message).match(/to run [`']([^`']+)[`']/)
-    if (m) command = m[1]
+    // Polkit names the program only. Say so, or it would look as if it ran without any.
+    if (m) command = m[1] + "  (arguments unknown)"
   }
   return {
     id: "polkit",
@@ -133,6 +135,12 @@ function remoteAnswer(line) {
   return { id: str(a.id), ok: a.ok, value: str(a.value), keep: str(a.keep) }
 }
 
+function randomId() {
+  var hex = ""
+  for (var i = 0; i < 12; i++) hex += Math.floor(Math.random() * 16).toString(16)
+  return hex
+}
+
 function previewRequest(kind) {
   if (kind === "vord") {
     return Object.assign(previewRequest("password"), {
@@ -148,10 +156,8 @@ function previewRequest(kind) {
     })
   }
   var k = ["password", "confirm", "yesno", "info"].indexOf(kind) >= 0 ? kind : "password"
-  var hex = ""
-  for (var i = 0; i < 12; i++) hex += Math.floor(Math.random() * 16).toString(16)
   return {
-    id: hex,
+    id: randomId(),
     source: k === "password" ? "sudo" : "ssh",
     kind: k,
     prompt: k === "yesno"
@@ -170,6 +176,7 @@ function previewRequest(kind) {
 function subtitle(req) {
   if (!req) return ""
   var who = req.agent ? req.agent : "A program"
+  if (req.fake) return "A program that calls itself sudo wants your password. It would get the password itself. Cancel unless you know why."
   if (req.source === "vord") return req.kind === "confirm" ? "Nothing leaves the vault until you allow it" : "Your vault asks before it hands anything over"
   if (req.kind === "yesno") return who + " is connecting to a host it has not seen before"
   if (req.kind === "confirm") return who + " wants to use a key from your SSH agent"
@@ -198,6 +205,7 @@ if (typeof module !== "undefined") {
     cleanPrompt: cleanPrompt,
     titleFor: titleFor,
     waitingLine: waitingLine,
-    remoteAnswer: remoteAnswer
+    remoteAnswer: remoteAnswer,
+    randomId: randomId
   }
 }
