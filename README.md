@@ -48,6 +48,19 @@ Vord) and Ctrl+0 goes back to just once. Picking doesn't approve; Enter does.
   once. Remembering it is up to the program that asked.
 - `ASKPASS_KEEP_LABEL`: the sentence above those choices.
 
+## Answering from another program
+
+`$XDG_RUNTIME_DIR/turbinebmw-askpass/answers.sock` lets a program you run show these requests
+somewhere else and answer them. [TJ](https://github.com/turbineBMW/TJ) uses it for its phone apps.
+The directory is readable only by you, like the FIFOs the dialog's own answers go through.
+
+It speaks JSON, one object per line. On connecting, and whenever it changes, it sends what is
+waiting: `{"requests": [...]}`, each with `id`, `kind` (`password`, `yesno`, `confirm` or `info`),
+`title`, `subtitle`, `prompt`, `command`, `reason`, `agent`, `user`, `action`, `keep`, `keepLabel`,
+`retry` and the `pid` that asked. Answer with `{"id", "ok", "value", "keep"}`: `ok` false cancels,
+`value` is the password, or `yes` for `yesno`. It replies `{"answered": true}`, or false when that
+request is gone.
+
 ## What happens on startup
 
 `bin/askpass-install-env` keeps one managed block (`# >>> turbinebmw.askpass >>>`) in each of these

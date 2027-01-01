@@ -110,6 +110,29 @@ function polkitRequest(message, actionId, iconName, context, userName) {
   }
 }
 
+// The requests other programs are told about, as one line of JSON.
+function waitingLine(requests) {
+  return JSON.stringify({
+    requests: requests.map(function(r) {
+      return {
+        id: r.id, source: r.source, kind: r.kind, title: r.title, subtitle: subtitle(r), prompt: r.prompt,
+        action: r.action, keep: r.keep.map(function(k) { return { value: k, label: keepText(k) } }),
+        keepLabel: r.keepLabel, command: r.command, user: r.user, reason: r.reason, agent: r.agent,
+        retry: !!r.retry, pid: r.requester || r.pid
+      }
+    })
+  })
+}
+
+// An answer from another program: {"id", "ok", "value", "keep"}. The value is
+// one line, as the dialog's field is.
+function remoteAnswer(line) {
+  var a
+  try { a = JSON.parse(line) } catch (e) { return null }
+  if (!a || !str(a.id) || typeof a.ok !== "boolean" || /[\r\n]/.test(str(a.value))) return null
+  return { id: str(a.id), ok: a.ok, value: str(a.value), keep: str(a.keep) }
+}
+
 function previewRequest(kind) {
   if (kind === "vord") {
     return Object.assign(previewRequest("password"), {
@@ -173,6 +196,8 @@ if (typeof module !== "undefined") {
     keepText: keepText,
     sourceLabel: sourceLabel,
     cleanPrompt: cleanPrompt,
-    titleFor: titleFor
+    titleFor: titleFor,
+    waitingLine: waitingLine,
+    remoteAnswer: remoteAnswer
   }
 }
