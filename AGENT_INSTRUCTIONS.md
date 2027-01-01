@@ -12,6 +12,8 @@ the user the exact command and the reason you give. You never see the password.
   now. "Needed for the task" is not a reason.
 - Elevate one command per prompt. Do not wrap unrelated work in `sudo -A sh -c '...'`. The user
   approves exactly what the dialog shows.
+- Give a command that may prompt a long timeout, such as 10 minutes. The user may be away from the
+  computer and answer from a phone.
 - If the command exits non-zero with no password error, the user cancelled or denied it. Do not
   retry and do not look for another way to get the privilege. Ask the user what they want.
 - `SSH_ASKPASS` is set too. When there is no TTY, ssh, git-over-ssh and ssh-add show passphrase,

@@ -32,6 +32,9 @@ Item {
   property var polkitContext: ({})
   property bool polkitSubmitted: false
   property int failures: 0
+  // Goes up with each polkit request, so an answer from another program can't
+  // land on a later one.
+  property int polkitNumber: 0
 
   readonly property bool polkitActive: polkitAgent.isActive && !!polkitAgent.flow
   readonly property var flow: polkitAgent.flow
@@ -143,6 +146,7 @@ Item {
       root.polkitContext = ({})
       root.polkitSubmitted = false
       root.failures = 0
+      root.polkitNumber += 1
       if (flow && flow.actionId === "org.freedesktop.policykit.exec" && !pkexecContext.running) pkexecContext.running = true
     }
     onIsRegisteredChanged: {
@@ -194,6 +198,66 @@ Item {
       return
     }
     reply(req, "cancel", "")
+  }
+
+  // ---- answers from other programs (TJ on the phone) -------------------------
+
+  // What is waiting, for programs on the socket. A polkit request is left out
+  // while its command is being looked up and while an answer is checked.
+  readonly property var waiting: {
+    var list = queue.slice()
+    if (polkitActive && !polkitSubmitted && !pkexecContext.running)
+      list.unshift(Object.assign({}, current, { id: "polkit-" + polkitNumber, retry: failures > 0 }))
+    return list
+  }
+  readonly property string waitingLine: Model.waitingLine(waiting)
+  onWaitingLineChanged: listeners.forEach(function(socket) { tell(socket, waitingLine) })
+
+  property var listeners: []
+
+  function tell(socket, line) {
+    socket.write(line + "\n")
+    socket.flush()
+  }
+
+  // Answers the request with this id, and only that one.
+  function answerFrom(line) {
+    var a = Model.remoteAnswer(line)
+    var req = a ? waiting.find(function(r) { return r.id === a.id }) : null
+    if (!req) return false
+    if (req.source === "polkit") {
+      if (!a.ok) { flow.cancelAuthenticationRequest(); return true }
+      if (!flow.isResponseRequired) return false
+      polkitSubmitted = true
+      flow.submit(a.value)
+      return true
+    }
+    reply(req, a.ok ? "ok" : "cancel", a.value, req.keep.indexOf(a.keep) >= 0 ? a.keep : "")
+    return true
+  }
+
+  // The socket's directory must exist, and be ours alone, before it does.
+  Process {
+    running: true
+    command: ["install", "-d", "-m", "700", root.runtimeDir]
+    onExited: function(code) { if (code === 0) answers.active = true }
+  }
+
+  SocketServer {
+    id: answers
+    path: root.runtimeDir + "/answers.sock"
+    handler: Socket {
+      id: peer
+      onConnectedChanged: {
+        root.listeners = root.listeners.filter(function(s) { return s !== peer })
+        if (!connected) return
+        root.listeners = root.listeners.concat([peer])
+        root.tell(peer, root.waitingLine)
+      }
+      parser: SplitParser {
+        onRead: function(line) { root.tell(peer, JSON.stringify({ answered: root.answerFrom(line) })) }
+      }
+    }
   }
 
   // ---- startup: shell rc + agent instructions --------------------------------
