@@ -1,7 +1,8 @@
 ## Privileged commands: sudo, pkexec, ssh
 
 This machine sends every password prompt to a fullscreen dialog. The dialog shows
-the user the exact command and the reason you give. You never see the password.
+the user the exact command and the reason you give. The password is for sudo, pkexec or ssh only:
+never run `omarchy-askpass` yourself, read its answer, or answer a prompt for the user.
 
 - Do not run plain `sudo`. There is no TTY, so it fails. Use `sudo -A` and give a reason:
   `ASKPASS_REASON="Install ripgrep so I can search the repo" sudo -A pacman -S --needed ripgrep`

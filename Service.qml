@@ -32,9 +32,9 @@ Item {
   property var polkitContext: ({})
   property bool polkitSubmitted: false
   property int failures: 0
-  // Goes up with each polkit request, so an answer from another program can't
-  // land on a later one.
-  property int polkitNumber: 0
+  // New for each polkit request and never the same twice, so an answer from
+  // another program can't land on a later one, even after the shell restarts.
+  property string polkitId: ""
 
   readonly property bool polkitActive: polkitAgent.isActive && !!polkitAgent.flow
   readonly property var flow: polkitAgent.flow
@@ -146,8 +146,8 @@ Item {
       root.polkitContext = ({})
       root.polkitSubmitted = false
       root.failures = 0
-      root.polkitNumber += 1
-      if (flow && flow.actionId === "org.freedesktop.policykit.exec" && !pkexecContext.running) pkexecContext.running = true
+      root.polkitId = Model.randomId()
+      if (!pkexecContext.running) root.lookUpCommand()
     }
     onIsRegisteredChanged: {
       if (isRegistered) console.log("turbinebmw.askpass polkit agent registered")
@@ -166,11 +166,22 @@ Item {
     }
   }
 
+  // Finds the command behind the current polkit request.
+  function lookUpCommand() {
+    if (!flow || flow.actionId !== "org.freedesktop.policykit.exec") return
+    pkexecContext.request = polkitId
+    pkexecContext.command = [askpassBin, "--pkexec-context", String(flow.message)]
+    pkexecContext.running = true
+  }
+
   Process {
     id: pkexecContext
-    command: [root.askpassBin, "--pkexec-context"]
+    // The request it was started for. What it finds says nothing about a later one.
+    property string request: ""
+    onExited: if (request !== root.polkitId) Qt.callLater(root.lookUpCommand)
     stdout: StdioCollector {
       onStreamFinished: {
+        if (pkexecContext.request !== root.polkitId) return
         try { root.polkitContext = JSON.parse(text) || ({}) } catch (e) { root.polkitContext = ({}) }
       }
     }
@@ -207,7 +218,7 @@ Item {
   readonly property var waiting: {
     var list = queue.slice()
     if (polkitActive && !polkitSubmitted && !pkexecContext.running)
-      list.unshift(Object.assign({}, current, { id: "polkit-" + polkitNumber, retry: failures > 0 }))
+      list.unshift(Object.assign({}, current, { id: "polkit-" + polkitId, retry: failures > 0 }))
     return list
   }
   readonly property string waitingLine: Model.waitingLine(waiting)
